@@ -35,6 +35,8 @@ and you will be on your own to clear the remaining pellets.
 This fork defaults to the Perfect NRC set for high-score practice. Press P2 to toggle between the available pattern sets.
 
 At the start of each level, the trainer saves a replay point in MAME's save-state directory. Press **R** during play to reload the start of the current level. This keeps only the most recently started level's replay point for each Pac-Man ROM.
+
+For short rewinds, enable MAME's rewind buffer with `-rewind` when launching. While playing, press **F5** to pause, then **Left Shift+F4** to load the most recent rewind state. Repeat **Left Shift+F4** to go farther back, and press **F5** to resume. The rewind buffer size can be adjusted with MAME's `-rewind_capacity` option.
     
 ### Pacstrats pattern set:
     Use only three patterns to clear boards 1 through 255 and get to the kill screen!
@@ -85,7 +87,7 @@ More information about Killerclown's patterns is to be found at:
 
 ## Minimum start up arguments:
 
-```mame pacman -plugin pactrainer```
+```mame pacman -plugin pactrainer -rewind```
 
 
 Tested with latest MAME version
