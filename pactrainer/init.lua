@@ -61,16 +61,19 @@ local exports = {
 
 local pactrainer = exports
 local replay_module = require("pactrainer.replay")
+local tracker_history_module = require("pactrainer.tracker_history")
 
 function pactrainer.startplugin()
 	local GREEN, YELLOW, RED = 0xff00ff00, 0xffffff00, 0xffff0000
 	local SETS = {"pacstrats", "killerclown", "perfect_nrc"}
 	local LAG_PIXELS_DEFAULT = 5
 	local LEVEL_REPLAY_FILENAME = "pactrainer_level_start.sta"
+	local TRACKER_HISTORY_CAPACITY = 3600
 
 	local mac, cpu, mem, scr
 	local plugin_path
 	local replay_controller = replay_module.new()
+	local tracker_history = tracker_history_module.new(TRACKER_HISTORY_CAPACITY)
 	local replay_hotkey
 	local replay_filename
 	local patx, paty, pacx, pacy, oldpacx, oldpacy, lagx, lagy
@@ -99,6 +102,7 @@ function pactrainer.startplugin()
 	
 	function pactrainer_initialize()
 		replay_controller:reset()
+		tracker_history:clear()
 		if type(manager.machine) == "userdata" then
 			mac = manager.machine
 			plugin_path = manager.plugins["pactrainer"].directory
@@ -201,6 +205,52 @@ function pactrainer.startplugin()
 	function reset()
 		seq = 0
 		failed, lagging, ignore, freestyle = false, false, false, false
+	end
+
+	function record_tracker_state()
+		tracker_history:record(scr:frame_number(), {
+			seq = seq,
+			failed = failed,
+			lagging = lagging,
+			ignore = ignore,
+			freestyle = freestyle,
+			adjusted = adjusted,
+			oldpacx = oldpacx,
+			oldpacy = oldpacy,
+			oldstate = oldstate,
+			lagx = lagx,
+			lagy = lagy,
+			folder = folder,
+			switch = switch
+		})
+	end
+
+	function restore_tracker_state()
+		local saved = tracker_history:restore(scr:frame_number())
+		if not saved then
+			reset()
+			oldstate = nil
+			oldpacx = nil
+			oldpacy = nil
+			return
+		end
+
+		if saved.folder ~= folder then
+			folder = saved.folder
+			pactrainer_patterns()
+		end
+		seq = saved.seq
+		failed = saved.failed
+		lagging = saved.lagging
+		ignore = saved.ignore
+		freestyle = saved.freestyle
+		adjusted = saved.adjusted
+		oldpacx = saved.oldpacx
+		oldpacy = saved.oldpacy
+		oldstate = saved.oldstate
+		lagx = saved.lagx
+		lagy = saved.lagy
+		switch = saved.switch
 	end
 
 	function write_bytes(address, b1, b2, b3, b4, b5)
@@ -411,16 +461,18 @@ function pactrainer.startplugin()
 					reset()
 				end
 				oldstate = state
+				record_tracker_state()
 			end
 		end
 	end
 
 	if emu.app_version() >= "0.256" then	
 		pactrainer_postload = emu.add_machine_post_load_notifier(function()
-			reset()
-			oldstate = nil
-			oldpacx = nil
-			oldpacy = nil
+			if scr then
+				restore_tracker_state()
+			else
+				reset()
+			end
 		end)
 		pactrainer_initialize = emu.add_machine_reset_notifier(pactrainer_initialize)
 	else
