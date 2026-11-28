@@ -54,20 +54,25 @@
 -----------------------------------------------------------------------------------------
 local exports = {
 	name = "pactrainer",
-	version = "0.1q",
-	description = "Pac-Man Pattern Trainer",
+	version = "0.2.0",
+	description = "Pac-Man Pattern Trainer with Level Replay",
 	license = "GNU GPLv3",
 	author = { name = "Jon Wilson (10yard)" } }
 
 local pactrainer = exports
+local replay_module = require("pactrainer.replay")
 
 function pactrainer.startplugin()
 	local GREEN, YELLOW, RED = 0xff00ff00, 0xffffff00, 0xffff0000
 	local SETS = {"pacstrats", "killerclown", "perfect_nrc"}
 	local LAG_PIXELS_DEFAULT = 5
+	local LEVEL_REPLAY_FILENAME = "pactrainer_level_start.sta"
 
 	local mac, cpu, mem, scr
 	local plugin_path
+	local replay_controller = replay_module.new()
+	local replay_hotkey
+	local replay_filename
 	local patx, paty, pacx, pacy, oldpacx, oldpacy, lagx, lagy
 	local mode, level, patid, patgroup, state, pills, oldstate, folder, first
 	local seq, switch = 0, 0
@@ -93,6 +98,7 @@ function pactrainer.startplugin()
 	end
 	
 	function pactrainer_initialize()
+		replay_controller:reset()
 		if type(manager.machine) == "userdata" then
 			mac = manager.machine
 			plugin_path = manager.plugins["pactrainer"].directory
@@ -105,6 +111,8 @@ function pactrainer.startplugin()
 				cpu = mac.devices[":maincpu"]
 				mem = cpu.spaces["program"]
 				scr = mac.screens[":screen"]
+				replay_hotkey = mac.input:seq_from_tokens("KEYCODE_R NOT KEYCODE_LSHIFT NOT KEYCODE_RSHIFT NOT KEYCODE_LALT NOT KEYCODE_RALT NOT KEYCODE_LCTRL NOT KEYCODE_RCTRL")
+				replay_filename = string.format("%s_%s", emu.romname(), LEVEL_REPLAY_FILENAME)
 				if not plugin_path then
 					plugin_path = "plugins/pactrainer"
 				end
@@ -279,6 +287,23 @@ function pactrainer.startplugin()
 				level = mem:read_u8(0x4e13) + 1
 				pills = mem:read_u8(0x4e0e)						
 
+				local replay_action = replay_controller:update(
+					mode,
+					state,
+					level,
+					pills,
+					replay_hotkey and mac.input:seq_pressed(replay_hotkey))
+				if replay_action == "save" then
+					mac:save(replay_filename)
+					mac:popmessage(string.format("Level %03d replay point saved. Press R to replay.", level))
+				elseif replay_action == "load" then
+					mac:popmessage(string.format("Replaying Level %03d.", level))
+					mac:load(replay_filename)
+					return
+				elseif replay_action == "unavailable" then
+					mac:popmessage("Level replay is available after the level start is captured.")
+				end
+
 				pattern_toggle()	
 									
 				if mode == 3 then
@@ -391,7 +416,12 @@ function pactrainer.startplugin()
 	end
 
 	if emu.app_version() >= "0.256" then	
-		pactrainer_postload = emu.add_machine_post_load_notifier(reset)
+		pactrainer_postload = emu.add_machine_post_load_notifier(function()
+			reset()
+			oldstate = nil
+			oldpacx = nil
+			oldpacy = nil
+		end)
 		pactrainer_initialize = emu.add_machine_reset_notifier(pactrainer_initialize)
 	else
 		emu.register_start(function() reset() end)

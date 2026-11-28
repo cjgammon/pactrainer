@@ -32,7 +32,9 @@ The trainer also supports partial patterns.  For these,  you will be guided for 
 period before the path ends (or turns yellow). The HUD will display "F/S" (FREESTYLE), 
 and you will be on your own to clear the remaining pellets.
 
-Press P2 button to toggle between the currently available pattern sets.
+This fork defaults to the Perfect NRC set for high-score practice. Press P2 to toggle between the available pattern sets.
+
+At the start of each level, the trainer saves a replay point in MAME's save-state directory. Press **R** during play to reload the start of the current level. This keeps only the most recently started level's replay point for each Pac-Man ROM.
     
 ### Pacstrats pattern set:
     Use only three patterns to clear boards 1 through 255 and get to the kill screen!

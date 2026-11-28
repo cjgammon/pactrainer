@@ -1,8 +1,8 @@
 {
 "plugin": {
 "name": "pactrainer",
-"description": "Pac-Man Pattern Trainer",
-"version": "0.1q",
+"description": "Pac-Man Pattern Trainer with Level Replay",
+"version": "0.2.0",
 "author": "Jon Wilson (10yard)",
 "type": "plugin",
 "start": "false"
