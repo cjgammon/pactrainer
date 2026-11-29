@@ -38,7 +38,7 @@ At the start of each level, the trainer saves a replay point in MAME's save-stat
 
 The on-screen turn cue shows the current direction and next turn. When the turn is about one tile away, it changes to **PRESS UP**, **PRESS LEFT**, and so on. Use the corresponding direction key; the cue is drawn continuously rather than shown as a brief pop-up.
 
-For short rewinds, enable MAME's rewind buffer with `-rewind` when launching. While playing, press **F5** to pause, then **Left Shift+F4** to load the most recent rewind state. Repeat **Left Shift+F4** to go farther back, and press **F5** to resume. The rewind buffer size can be adjusted with MAME's `-rewind_capacity` option.
+Missed a turn? Press **B** to step back. The trainer records a rewind point every half second during play and keeps the last 20 seconds. Each press goes back about half a second, then holds the game paused on that frame with the path and turn cue showing. Press **B** again to go further back, or press a direction to resume play heading that way (MAME's pause key, **F5** or **fn+F5** on a Mac, also works). Your trainer progress (path position and status) is restored along with the game. This needs no extra MAME options. MAME's own `-rewind` option only records while paused and single-stepping frames, so it can't be used to undo normal play.
     
 ### Pacstrats pattern set:
     Use only three patterns to clear boards 1 through 255 and get to the kill screen!
@@ -89,7 +89,7 @@ More information about Killerclown's patterns is to be found at:
 
 ## Minimum start up arguments:
 
-```mame pacman -plugin pactrainer -rewind```
+```mame pacman -plugin pactrainer```
 
 
 Tested with latest MAME version

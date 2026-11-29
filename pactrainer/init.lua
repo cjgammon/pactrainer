@@ -54,13 +54,14 @@
 -----------------------------------------------------------------------------------------
 local exports = {
 	name = "pactrainer",
-	version = "0.3.0",
-	description = "Pac-Man Pattern Trainer with Level Replay and Turn Cues",
+	version = "0.4.0",
+	description = "Pac-Man Pattern Trainer with Level Replay, Step Rewind and Turn Cues",
 	license = "GNU GPLv3",
 	author = { name = "Jon Wilson (10yard)" } }
 
 local pactrainer = exports
 local replay_module = require("pactrainer.replay")
+local step_rewind_module = require("pactrainer.step_rewind")
 local tracker_history_module = require("pactrainer.tracker_history")
 local turn_guidance_module = require("pactrainer.turn_guidance")
 
@@ -72,6 +73,9 @@ function pactrainer.startplugin()
 	local TRACKER_HISTORY_CAPACITY = 3600
 	local TURN_CUE_LOOKAHEAD = 80
 	local TURN_CUE_DISTANCE = 8
+	local STEP_REWIND_INTERVAL = 30   -- capture a rewind point every half second
+	local STEP_REWIND_CAPACITY = 40   -- keep 20 seconds of rewind points (~0.8 MB each)
+	local STEP_REWIND_MIN_AGE = 15    -- each step lands at least a quarter second back
 
 	local mac, cpu, mem, scr
 	local plugin_path
@@ -79,6 +83,16 @@ function pactrainer.startplugin()
 	local tracker_history = tracker_history_module.new(TRACKER_HISTORY_CAPACITY)
 	local replay_hotkey
 	local replay_filename
+	local step_rewinder = step_rewind_module.new({
+		interval = STEP_REWIND_INTERVAL,
+		capacity = STEP_REWIND_CAPACITY,
+		min_age = STEP_REWIND_MIN_AGE })
+	local step_rewind_hotkey
+	local direction_seqs, direction_was_pressed = {}, false
+	local step_rewind_supported = true
+	local step_rewind_pause_pending, step_rewind_paused = false, false
+	local step_rewind_pending_load
+	local previous_mode
 	local patx, paty, pacx, pacy, oldpacx, oldpacy, lagx, lagy
 	local mode, level, patid, patgroup, state, pills, oldstate, folder, first
 	local seq, switch = 0, 0
@@ -106,6 +120,10 @@ function pactrainer.startplugin()
 	function pactrainer_initialize()
 		replay_controller:reset()
 		tracker_history:clear()
+		step_rewinder:clear()
+		step_rewind_pause_pending, step_rewind_paused = false, false
+		step_rewind_pending_load = nil
+		previous_mode = nil
 		if type(manager.machine) == "userdata" then
 			mac = manager.machine
 			plugin_path = manager.plugins["pactrainer"].directory
@@ -118,8 +136,16 @@ function pactrainer.startplugin()
 				cpu = mac.devices[":maincpu"]
 				mem = cpu.spaces["program"]
 				scr = mac.screens[":screen"]
-				replay_hotkey = mac.input:seq_from_tokens("KEYCODE_R NOT KEYCODE_LSHIFT NOT KEYCODE_RSHIFT NOT KEYCODE_LALT NOT KEYCODE_RALT NOT KEYCODE_LCTRL NOT KEYCODE_RCTRL")
+				replay_hotkey = mac.input:seq_from_tokens("KEYCODE_R NOT KEYCODE_LSHIFT NOT KEYCODE_RSHIFT NOT KEYCODE_LALT NOT KEYCODE_RALT NOT KEYCODE_LCONTROL NOT KEYCODE_RCONTROL")
 				replay_filename = string.format("%s_%s", emu.romname(), LEVEL_REPLAY_FILENAME)
+				direction_seqs = {}
+				for _, name in ipairs({"P1 Up", "P1 Down", "P1 Left", "P1 Right"}) do
+					local ok, seq = pcall(function() return mac.ioport.ports[":IN0"].fields[name]:input_seq("standard") end)
+					if ok and seq then
+						direction_seqs[#direction_seqs + 1] = seq
+					end
+				end
+				step_rewind_hotkey = mac.input:seq_from_tokens("KEYCODE_B NOT KEYCODE_LSHIFT NOT KEYCODE_RSHIFT NOT KEYCODE_LALT NOT KEYCODE_RALT NOT KEYCODE_LCONTROL NOT KEYCODE_RCONTROL")
 				if not plugin_path then
 					plugin_path = "plugins/pactrainer"
 				end
@@ -355,7 +381,89 @@ function pactrainer.startplugin()
 		end
 	end
 	
+	function step_rewind_update()
+		-- Runs every frame, paused or not, so the rewind key also works while paused.
+		if not (mem and loaded and step_rewind_supported and step_rewind_hotkey) then
+			return false
+		end
+		local running = not mac.paused
+		if step_rewind_pending_load and running then
+			-- Loading a state while paused hangs MAME, so a rewind requested while paused
+			-- unpauses first and loads here, on the next running frame.
+			local data = step_rewind_pending_load
+			step_rewind_pending_load = nil
+			mac:buffer_load(data)
+			step_rewind_pause_pending = true
+			return true
+		end
+		local current_mode = mem:read_u8(0x4e00)
+		if current_mode == 3 and previous_mode == 2 then
+			-- a new game has started: forget the previous game's rewind points
+			step_rewinder:clear()
+		end
+		previous_mode = current_mode
+
+		if step_rewind_pause_pending and running then
+			-- the rewound frame has been emulated and drawn; hold it so the player can get ready
+			step_rewind_pause_pending = false
+			step_rewind_paused = true
+			emu.pause()
+		elseif not mac.paused then
+			step_rewind_paused = false
+		end
+
+		-- While held after a rewind, a fresh direction press resumes play (with that direction held).
+		local direction_pressed = false
+		for _, seq in ipairs(direction_seqs) do
+			if mac.input:seq_pressed(seq) then
+				direction_pressed = true
+				break
+			end
+		end
+		if step_rewind_paused and mac.paused and direction_pressed and not direction_was_pressed then
+			step_rewind_paused = false
+			emu.unpause()
+			mac:popmessage()
+		end
+		direction_was_pressed = direction_pressed
+
+		local action, data, seconds = step_rewinder:update(
+			current_mode == 3,
+			running,
+			mac.input:seq_pressed(step_rewind_hotkey))
+		if action == "capture" then
+			local ok, state = pcall(function() return mac:buffer_save() end)
+			if ok and type(state) == "string" then
+				step_rewinder:store(state)
+			else
+				step_rewind_supported = false
+				print("Pac-Man trainer: step rewind is not supported by this MAME version.")
+			end
+		elseif action == "rewind" then
+			-- loading is immediate; the post-load notifier restores the trainer's progress
+			step_rewind_paused = false
+			if mac.paused then
+				step_rewind_pending_load = data
+				emu.unpause()
+			else
+				mac:buffer_load(data)
+				step_rewind_pause_pending = true
+			end
+			mac:popmessage(string.format("Rewound %.1fs. B: back further. Press a direction to play.", seconds))
+			return true
+		elseif action == "empty" then
+			mac:popmessage("No earlier rewind point recorded.")
+		end
+		return false
+	end
+
 	function pactrainer_main()
+		if step_rewind_update() then
+			return
+		end
+		if mem and mac.paused and step_rewind_paused and mode == 3 and state == 3 and not failed then
+			draw_turn_guidance()
+		end
 		if mem and not mac.paused then									
 			if not loaded then
 				if  scr:frame_number() > 300 then
@@ -385,6 +493,7 @@ function pactrainer.startplugin()
 					mac:popmessage(string.format("Level %03d replay point saved. Press R to replay.", level))
 				elseif replay_action == "load" then
 					mac:popmessage(string.format("Replaying Level %03d.", level))
+					step_rewinder:clear()
 					mac:load(replay_filename)
 					return
 				elseif replay_action == "unavailable" then
