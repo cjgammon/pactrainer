@@ -36,7 +36,9 @@ This fork defaults to the Perfect NRC set for high-score practice. Press P2 to t
 
 At the start of each level, the trainer saves a replay point in MAME's save-state directory. Press **R** during play to reload the start of the current level. This keeps only the most recently started level's replay point for each Pac-Man ROM.
 
-Two readouts in the top-right corner compare you with the recorded run, frame by frame. The timing readout says how early or late you are, in frames and milliseconds: `+3f +49.5ms` is three frames late and `-2f -33.0ms` two frames early. It is green within one frame, red beyond that, and a grey `--` when you leave the recorded line. The d-pad under it shows which direction to press and when. Blue is the direction the recorded run is holding. The next turn lights yellow, with a bar to the left of the pad that shrinks by one pixel per frame, and turns green on the frame you need to press it. A white centre shows the direction you are holding. The path, ghost Pac-Man and both readouts stay on screen while the game is paused.
+A panel to the right of the game shows how your timing compares with the recorded run, frame by frame. Press **K** to show or hide it. At the top, LED digits give how early or late you are in frames (F) and milliseconds (MS). A minus is early, a plus is late. The digits are green within one frame and red beyond that, and grey when you leave the recorded line. Below them is a note track with a lane for each direction. Each turn in the recorded run is a yellow arrow that falls onto the matching outlined arrow at the bottom, and turns green on the frame you need to press it. You get 1.5 seconds of warning. The outlined arrows light blue for the direction the recorded run is holding, and white for the direction you are holding. With the panel hidden, the timing shows as text in the top-right corner of the game. The path, ghost Pac-Man and panel all stay up while the game is paused.
+
+The panel is a MAME layout, `artwork/pacman/default.lay` in this repository, written by `tools/make_layout.py`. Copy or link that `pacman` folder into your MAME `artwork` folder. Without it, everything else works and **K** reports that the layout is missing.
 
 Press **G** to show the ghost Pac-Man, a see-through yellow square that moves along the path where the recorded run was on each frame. Stay on top of it to match the pattern's timing. If it's ahead of you, you're late. If it's behind, you're early. The ghost starts when you first move each level and hides after a death. Eating a ghost the recorded run didn't eat, or missing one it ate, leaves the ghost Pac-Man about a second out of step for the rest of the level. Press **B** to rewind or **R** to restart the level and try again.
 
@@ -105,7 +107,7 @@ You don't need `-rewind`. The **B** step rewind works without it.
 |---|---|
 | Arrow keys | Steer Pac-Man |
 | **G** | Show or hide the ghost Pac-Man |
-| Top-right d-pad | Green: press this direction now. Yellow: next turn, bar counts down its frames |
+| **K** | Show or hide the timing and note track panel |
 | **B** | Step back about half a second, press again to go further back |
 | Any direction | Resume after a step back |
 | **R** | Restart the current level |

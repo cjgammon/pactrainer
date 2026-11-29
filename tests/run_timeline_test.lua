@@ -52,30 +52,30 @@ assert(run:locate(111, 197, 10) == 10, "a pixel off the line still counts")
 assert(run:locate(111, 210, 10) == nil, "off the recorded line entirely")
 assert(run:locate(111, 196, nil) == nil, "no timing before the player moves")
 
--- next_turn: which way to press and how many frames are left
+-- turns and held: which way to press, and on which frame
 -- left along y=196 for 5 moves, cut the corner (2 diagonal moves), then down
 local corner = {"196100"}
 for x = 101, 105 do corner[#corner + 1] = pos(196, x) end    -- elapsed 0..4, moving LEFT
 corner[#corner + 1] = pos(197, 106)                           -- elapsed 5, corner: DOWN held
 corner[#corner + 1] = pos(198, 107)                           -- elapsed 6
 for y = 199, 205 do corner[#corner + 1] = pos(y, 107) end     -- elapsed 7.., moving DOWN
-local turns = build(corner)
-local held, next_dir, frames = turns:next_turn(0)
-assert(held == "LEFT" and next_dir == "DOWN", "x growing is LEFT on screen, y growing is DOWN")
-assert(frames == 4, "the corner move is 5 frames away, so 4 frames before pressing")
-held, next_dir, frames = turns:next_turn(4)
-assert(next_dir == "DOWN" and frames == 0, "press on the frame before the corner move")
-held, next_dir = turns:next_turn(6)
-assert(held == "DOWN" and next_dir == nil, "after the corner DOWN is held and no turn follows")
+local route = build(corner)
+assert(route:held(0) == "LEFT", "x growing is LEFT on screen")
+assert(route:held(6) == "DOWN", "y growing is DOWN, held through the whole corner")
+local list = route:turns(0, 20)
+assert(#list == 1 and list[1].direction == "DOWN", "one turn: the corner")
+assert(list[1].at == 4, "press on frame 4, the frame before the corner move at 5")
+assert(#route:turns(5, 20) == 0, "a window that starts after the press frame misses it")
+assert(#route:turns(0, 3) == 0, "a window that ends before the press frame misses it")
+assert(#route:turns(4, 4) == 1, "the window includes both ends")
 
 -- a reversal is a turn too, and stalls don't count as one
 local reverse = build({"196100", "196101", "196102", "196102", "196103", "196102", "196101"})
-held, next_dir, frames = reverse:next_turn(0)
-assert(held == "LEFT" and next_dir == "RIGHT" and frames == 3, "reverse after a stalled frame")
+list = reverse:turns(0, 10)
+assert(#list == 1 and list[1].direction == "RIGHT" and list[1].at == 3, "reverse after a stalled frame")
 
 -- the tunnel wraps from x=0 to x=255 without looking like a reversal
 local tunnel = build({"124003", "124002", "124001", "124000", "124255", "124254"})
-held, next_dir = tunnel:next_turn(0)
-assert(held == "RIGHT" and next_dir == nil, "wrapping through the tunnel keeps the direction")
+assert(#tunnel:turns(0, 10) == 0 and tunnel:held(3) == "RIGHT", "wrapping through the tunnel keeps the direction")
 
 print("run timeline test passed")

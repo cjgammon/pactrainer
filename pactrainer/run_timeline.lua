@@ -10,7 +10,6 @@ local M = {}
 
 local LOCATE_WINDOW = 180   -- frames either side of the expected frame to search
 local LOCATE_SLACK = 2      -- pixels off the recorded line still counted as on it
-local TURN_LOOKAHEAD = 120  -- frames ahead to look for the next turn
 
 local function wrap(delta)
 	if delta > 128 then return delta - 256 end
@@ -103,10 +102,8 @@ function M.new()
 		return best and best - first_move
 	end
 
-	-- The direction the recorded run held at `elapsed`, and the next change of
-	-- direction: which way, and how many frames are left to press it.  0 means
-	-- press on this frame, because the move it steers happens on the next one.
-	function timeline:next_turn(elapsed)
+	-- The direction the recorded run was holding at `elapsed`.
+	function timeline:held(elapsed)
 		local i = index_of(elapsed)
 		if not i then
 			return nil
@@ -114,15 +111,27 @@ function M.new()
 		if not intents then
 			build_intents()
 		end
-		local held = intents[i]
-		for k = i + 1, math.min(#frames, i + TURN_LOOKAHEAD) do
-			local intent = intents[k]
-			if intent and held and intent ~= held then
-				return held, intent, k - i - 1
-			end
-			held = held or intent
+		return intents[i]
+	end
+
+	-- Every change of direction the recorded run pressed between two elapsed
+	-- frames (inclusive), in order, as {at = <elapsed>, direction = "LEFT"}.
+	-- `at` is the frame to press on: the move it steers happens on the next frame.
+	function timeline:turns(from, to)
+		local list = {}
+		if not first_move then
+			return list
 		end
-		return held
+		if not intents then
+			build_intents()
+		end
+		for k = math.max(3, first_move + from + 1), math.min(#frames, first_move + to + 1) do
+			local before, now = intents[k - 1], intents[k]
+			if before and now and before ~= now then
+				list[#list + 1] = {at = k - 1 - first_move, direction = now}
+			end
+		end
+		return list
 	end
 
 	return timeline
