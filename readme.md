@@ -36,7 +36,9 @@ This fork defaults to the Perfect NRC set for high-score practice. Press P2 to t
 
 At the start of each level, the trainer saves a replay point in MAME's save-state directory. Press **R** during play to reload the start of the current level. This keeps only the most recently started level's replay point for each Pac-Man ROM.
 
-The on-screen turn cue shows the current direction and next turn. When the turn is about one tile away, it changes to **PRESS UP**, **PRESS LEFT**, and so on. Use the corresponding direction key; the cue is drawn continuously rather than shown as a brief pop-up.
+Two readouts in the top-right corner compare you with the recorded run, frame by frame. The timing readout says how early or late you are, in frames and milliseconds: `+3f +49.5ms` is three frames late and `-2f -33.0ms` two frames early. It is green within one frame, red beyond that, and a grey `--` when you leave the recorded line. The d-pad under it shows which direction to press and when. Blue is the direction the recorded run is holding. The next turn lights yellow, with a bar to the left of the pad that shrinks by one pixel per frame, and turns green on the frame you need to press it. A white centre shows the direction you are holding. The path, ghost Pac-Man and both readouts stay on screen while the game is paused.
+
+Press **G** to show the ghost Pac-Man, a see-through yellow square that moves along the path where the recorded run was on each frame. Stay on top of it to match the pattern's timing. If it's ahead of you, you're late. If it's behind, you're early. The ghost starts when you first move each level and hides after a death. Eating a ghost the recorded run didn't eat, or missing one it ate, leaves the ghost Pac-Man about a second out of step for the rest of the level. Press **B** to rewind or **R** to restart the level and try again.
 
 Missed a turn? Press **B** to step back. The trainer records a rewind point every half second during play and keeps the last 20 seconds. Each press goes back about half a second, then holds the game paused on that frame with the path and turn cue showing. Press **B** again to go further back, or press a direction to resume play heading that way (MAME's pause key, **F5** or **fn+F5** on a Mac, also works). Your trainer progress (path position and status) is restored along with the game. This needs no extra MAME options. MAME's own `-rewind` option only records while paused and single-stepping frames, so it can't be used to undo normal play.
     
@@ -90,6 +92,24 @@ More information about Killerclown's patterns is to be found at:
 ## Minimum start up arguments:
 
 ```mame pacman -plugin pactrainer```
+
+Add `-w` to run in a window. From the MAME folder on macOS or Linux:
+
+```./mame pacman -plugin pactrainer -w```
+
+You don't need `-rewind`. The **B** step rewind works without it.
+
+### Controls
+
+| Key | Action |
+|---|---|
+| Arrow keys | Steer Pac-Man |
+| **G** | Show or hide the ghost Pac-Man |
+| Top-right d-pad | Green: press this direction now. Yellow: next turn, bar counts down its frames |
+| **B** | Step back about half a second, press again to go further back |
+| Any direction | Resume after a step back |
+| **R** | Restart the current level |
+| **2** (P2 start) | Switch pattern set |
 
 
 Tested with latest MAME version

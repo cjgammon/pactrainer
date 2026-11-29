@@ -54,25 +54,28 @@
 -----------------------------------------------------------------------------------------
 local exports = {
 	name = "pactrainer",
-	version = "0.4.0",
-	description = "Pac-Man Pattern Trainer with Level Replay, Step Rewind and Turn Cues",
+	version = "0.6.0",
+	description = "Pac-Man Pattern Trainer with Ghost Pac-Man, Level Replay, Step Rewind and Turn Cues",
 	license = "GNU GPLv3",
 	author = { name = "Jon Wilson (10yard)" } }
 
 local pactrainer = exports
 local replay_module = require("pactrainer.replay")
 local step_rewind_module = require("pactrainer.step_rewind")
+local run_timeline_module = require("pactrainer.run_timeline")
 local tracker_history_module = require("pactrainer.tracker_history")
-local turn_guidance_module = require("pactrainer.turn_guidance")
 
 function pactrainer.startplugin()
 	local GREEN, YELLOW, RED = 0xff00ff00, 0xffffff00, 0xffff0000
+	local GHOST_LINE, GHOST_FILL = 0xd0ffffff, 0x60ffff00
+	local PAD_IDLE, PAD_HOLD, PAD_NEXT, PAD_PRESSED = 0xff505050, 0xff3060c0, 0xffffff00, 0xffffffff
+	local TIMING_GOOD, TIMING_BAD, TIMING_OFF = 0xff00ff00, 0xffff3030, 0xff909090
+	local FRAMES_PER_SECOND = 60.606
+	local TURN_BAR_FRAMES = 16          -- the countdown bar shows the last 16 frames before a turn
 	local SETS = {"pacstrats", "killerclown", "perfect_nrc"}
 	local LAG_PIXELS_DEFAULT = 5
 	local LEVEL_REPLAY_FILENAME = "pactrainer_level_start.sta"
 	local TRACKER_HISTORY_CAPACITY = 3600
-	local TURN_CUE_LOOKAHEAD = 80
-	local TURN_CUE_DISTANCE = 8
 	local STEP_REWIND_INTERVAL = 30   -- capture a rewind point every half second
 	local STEP_REWIND_CAPACITY = 40   -- keep 20 seconds of rewind points (~0.8 MB each)
 	local STEP_REWIND_MIN_AGE = 15    -- each step lands at least a quarter second back
@@ -88,13 +91,17 @@ function pactrainer.startplugin()
 		capacity = STEP_REWIND_CAPACITY,
 		min_age = STEP_REWIND_MIN_AGE })
 	local step_rewind_hotkey
-	local direction_seqs, direction_was_pressed = {}, false
+	local direction_inputs, direction_was_pressed = {}, false   -- {name = "UP", seq = <input seq>}
+	local ghost_hotkey, ghost_key_was_pressed = nil, false
+	local ghost_enabled = false
+	local ghost_anchor  -- frame number when Pac-Man first moved this level
+	local timelines = {}
 	local step_rewind_supported = true
 	local step_rewind_pause_pending, step_rewind_paused = false, false
 	local step_rewind_pending_load
 	local previous_mode
 	local patx, paty, pacx, pacy, oldpacx, oldpacy, lagx, lagy
-	local mode, level, patid, patgroup, state, pills, oldstate, folder, first
+	local mode, level, patid, patgroup, state, pills, oldstate, folder
 	local seq, switch = 0, 0
 	local pattern, group, info = {}, {}, {}
 	local loaded, valid, failed, adjusted, lagging, ignore, freestyle, perfect = false, false, false, false, false, false, false, false
@@ -138,13 +145,14 @@ function pactrainer.startplugin()
 				scr = mac.screens[":screen"]
 				replay_hotkey = mac.input:seq_from_tokens("KEYCODE_R NOT KEYCODE_LSHIFT NOT KEYCODE_RSHIFT NOT KEYCODE_LALT NOT KEYCODE_RALT NOT KEYCODE_LCONTROL NOT KEYCODE_RCONTROL")
 				replay_filename = string.format("%s_%s", emu.romname(), LEVEL_REPLAY_FILENAME)
-				direction_seqs = {}
-				for _, name in ipairs({"P1 Up", "P1 Down", "P1 Left", "P1 Right"}) do
-					local ok, seq = pcall(function() return mac.ioport.ports[":IN0"].fields[name]:input_seq("standard") end)
+				direction_inputs = {}
+				for _, name in ipairs({"Up", "Down", "Left", "Right"}) do
+					local ok, seq = pcall(function() return mac.ioport.ports[":IN0"].fields["P1 " .. name]:input_seq("standard") end)
 					if ok and seq then
-						direction_seqs[#direction_seqs + 1] = seq
+						direction_inputs[#direction_inputs + 1] = {name = string.upper(name), seq = seq}
 					end
 				end
+				ghost_hotkey = mac.input:seq_from_tokens("KEYCODE_G NOT KEYCODE_LSHIFT NOT KEYCODE_RSHIFT NOT KEYCODE_LALT NOT KEYCODE_RALT NOT KEYCODE_LCONTROL NOT KEYCODE_RCONTROL")
 				step_rewind_hotkey = mac.input:seq_from_tokens("KEYCODE_B NOT KEYCODE_LSHIFT NOT KEYCODE_RSHIFT NOT KEYCODE_LALT NOT KEYCODE_RALT NOT KEYCODE_LCONTROL NOT KEYCODE_RCONTROL")
 				if not plugin_path then
 					plugin_path = "plugins/pactrainer"
@@ -176,6 +184,7 @@ function pactrainer.startplugin()
 		-- Typically there will only be a few patterns like 1,2,3,4 are similar,  5-20 are all the same,  21+ are all the same		
 		pattern = {}
 		group = {}
+		timelines = {}
 		for l=1, 256 do
 			for g=1, 21 do
 				file = io.open(plugin_path.."/patterns/"..folder.."/"..tostring(l).."_"..tostring(g)..".dat", "r")
@@ -185,7 +194,10 @@ function pactrainer.startplugin()
 					group[l] = {l, g}
 
 					local _i = 0
+					local timeline = run_timeline_module.new()
+					timelines[l] = timeline
 					for line in file:lines() do 
+						timeline:add(line)
 						if line ~= prev_line then
 							pattern[_i + (l * 100000)] = line
 							_i = _i + 1
@@ -233,6 +245,7 @@ function pactrainer.startplugin()
 	
 	function reset()
 		seq = 0
+		ghost_anchor = nil
 		failed, lagging, ignore, freestyle = false, false, false, false
 	end
 
@@ -249,6 +262,7 @@ function pactrainer.startplugin()
 			oldstate = oldstate,
 			lagx = lagx,
 			lagy = lagy,
+			ghost_anchor = ghost_anchor,
 			folder = folder,
 			switch = switch
 		})
@@ -279,41 +293,134 @@ function pactrainer.startplugin()
 		oldstate = saved.oldstate
 		lagx = saved.lagx
 		lagy = saved.lagy
+		ghost_anchor = saved.ghost_anchor
 		switch = saved.switch
 	end
 
-	function draw_turn_guidance()
-		local function point_at(index)
-			local data = pattern[(patid * 100000) + index]
-			if not data or not string.match(data, "^%d%d%d%d%d%d$") then
-				return nil
-			end
-			return {
-				y = tonumber(string.sub(data, 1, 3)),
-				x = tonumber(string.sub(data, 4, 6))
-			}
+	function ghost_toggle()
+		local pressed = ghost_hotkey ~= nil and mac.input:seq_pressed(ghost_hotkey)
+		if pressed and not ghost_key_was_pressed then
+			ghost_enabled = not ghost_enabled
+			mac:popmessage(ghost_enabled and "Ghost Pac-Man on: follow the recorded run's timing. (G)" or "Ghost Pac-Man off. (G)")
 		end
+		ghost_key_was_pressed = pressed
+	end
 
-		local current_direction, next_direction, distance = turn_guidance_module.find_next_turn(
-			point_at,
-			seq,
-			TURN_CUE_LOOKAHEAD)
-		if not current_direction then
+	function update_ghost_anchor()
+		-- the recording's clock starts on the first frame Pac-Man moves away from the start
+		local timeline = timelines[patid]
+		local start = timeline and timeline:start()
+		local from_start = start and math.abs(pacx - start.x) + math.abs(pacy - start.y)
+		if not ghost_anchor and from_start and from_start > 0 and from_start <= 3 then
+			ghost_anchor = scr:frame_number()
+		end
+	end
+
+	-- Drawing.  Everything below runs every frame, paused or not, from the state the
+	-- game logic left behind, so the overlay stays up while the game is paused.
+
+	-- Pac-Man's screen is rotated: (x, y) in game coordinates is drawn on the
+	-- unrotated screen at (y + 15.5, x - 15.5).  view_box takes rotated, as-seen
+	-- coordinates, with (0, 0) at the top left of the 224 x 288 picture.
+	local function view_box(left, top, right, bottom, line, fill)
+		scr:draw_box(top, 224 - right, bottom, 224 - left, line, fill)
+	end
+
+	local function draw_path()
+		local first_dot = true
+		local color = freestyle and YELLOW or lagging and RED or GREEN
+		for _f = seq + 80, seq, -1 do
+			local data = pattern[(patid * 100000) + _f]
+			local y, x = data and tonumber(string.sub(data, 1, 3)), data and tonumber(string.sub(data, 4, 6))
+			if y and x and (seq - _f) % 5 == 0 then
+				scr:draw_box(y + 15, x - 15, y + 16, x - 16, color, color)
+				if first_dot then
+					scr:draw_box(y + 14, x - 14, y + 17, x - 17, color, color)
+					first_dot = false
+				end
+			end
+		end
+	end
+
+	local function draw_ghost(timeline, elapsed)
+		local point = timeline:position(elapsed)
+		if point then
+			local cx, cy = point.y + 15.5, point.x - 15.5
+			scr:draw_box(cx - 6.5, cy - 6.5, cx + 6.5, cy + 6.5, GHOST_LINE, GHOST_FILL)
+		end
+	end
+
+	-- A small d-pad in the top-right corner, under the timing text and above the
+	-- maze wall.  Blue: the direction the recorded run is holding.  Yellow: the next
+	-- turn, with a bar to its left counting down its last frames.  Green: press it
+	-- now.  White centre: what you are holding.
+	local PAD = {cell = 4, gap = 1, left = 207, top = 9.5}
+	local PAD_CELLS = {UP = {1, 0}, LEFT = {0, 1}, RIGHT = {2, 1}, DOWN = {1, 2}}
+	local function draw_keypad(timeline, at)
+		local held, turn, frames_left
+		if at then
+			held, turn, frames_left = timeline:next_turn(at)
+		end
+		local pressing = {}
+		for _, input in ipairs(direction_inputs) do
+			pressing[input.name] = mac.input:seq_pressed(input.seq)
+		end
+		local step = PAD.cell + PAD.gap
+		for name, cell in pairs(PAD_CELLS) do
+			local left, top = PAD.left + cell[1] * step, PAD.top + cell[2] * step
+			local fill = PAD_IDLE
+			if name == turn and frames_left == 0 then
+				fill = GREEN
+			elseif name == turn and frames_left <= TURN_BAR_FRAMES then
+				fill = PAD_NEXT
+			elseif name == held then
+				fill = PAD_HOLD
+			end
+			view_box(left, top, left + PAD.cell, top + PAD.cell, fill, fill)
+			if pressing[name] then
+				view_box(left + 1, top + 1, left + PAD.cell - 1, top + PAD.cell - 1, PAD_PRESSED, PAD_PRESSED)
+			end
+		end
+		if turn and frames_left > 0 and frames_left <= TURN_BAR_FRAMES then
+			-- one pixel per frame left, growing out from the pad's left side
+			local right = PAD.left - 2
+			local top = PAD.top + step + (PAD.cell - 2) / 2
+			view_box(right - frames_left, top, right, top + 2, PAD_NEXT, PAD_NEXT)
+		end
+	end
+
+	-- Frames early or late against the recorded run, top-right: + is late, - is early.
+	-- Green within a frame, red beyond, grey "--" off the recorded line.
+	local function draw_timing(elapsed, at)
+		local text, color
+		if not elapsed then
+			return
+		elseif not at then
+			text, color = "--", TIMING_OFF
+		else
+			local frames = elapsed - at
+			text = string.format("%+df %+.1fms", frames, frames * 1000 / FRAMES_PER_SECOND)
+			color = math.abs(frames) <= 1 and TIMING_GOOD or TIMING_BAD
+		end
+		mac.render.ui_container:draw_text("right", 0, text, color, 0xff000000)
+	end
+
+	function draw_overlay()
+		if not (mem and loaded and mode == 3 and state == 3 and not failed and patid) then
 			return
 		end
-
-		local cue
-		if next_direction and distance <= TURN_CUE_DISTANCE then
-			cue = "PRESS " .. next_direction
-		elseif next_direction then
-			cue = string.format("KEEP %s   NEXT %s IN %d TILES",
-				current_direction,
-				next_direction,
-				math.ceil(distance / TURN_CUE_DISTANCE))
-		else
-			cue = "KEEP " .. current_direction
+		draw_path()
+		local timeline = timelines[patid]
+		if not timeline then
+			return
 		end
-		mac.render.ui_container:draw_text("center", 0, cue, 0xffffff00, 0xff000000)
+		local elapsed = ghost_anchor and scr:frame_number() - ghost_anchor
+		if ghost_enabled then
+			draw_ghost(timeline, elapsed)
+		end
+		local at = elapsed and timeline:locate(pacx, pacy, elapsed)
+		draw_keypad(timeline, at)
+		draw_timing(elapsed, at)
 	end
 
 	function write_bytes(address, b1, b2, b3, b4, b5)
@@ -414,8 +521,8 @@ function pactrainer.startplugin()
 
 		-- While held after a rewind, a fresh direction press resumes play (with that direction held).
 		local direction_pressed = false
-		for _, seq in ipairs(direction_seqs) do
-			if mac.input:seq_pressed(seq) then
+		for _, input in ipairs(direction_inputs) do
+			if mac.input:seq_pressed(input.seq) then
 				direction_pressed = true
 				break
 			end
@@ -461,9 +568,6 @@ function pactrainer.startplugin()
 		if step_rewind_update() then
 			return
 		end
-		if mem and mac.paused and step_rewind_paused and mode == 3 and state == 3 and not failed then
-			draw_turn_guidance()
-		end
 		if mem and not mac.paused then									
 			if not loaded then
 				if  scr:frame_number() > 300 then
@@ -501,6 +605,7 @@ function pactrainer.startplugin()
 				end
 
 				pattern_toggle()	
+				ghost_toggle()
 									
 				if mode == 3 then
 					patid, patgroup = group[level][1], group[level][2]
@@ -517,7 +622,6 @@ function pactrainer.startplugin()
 					end
 
 					if not failed then
-						first = true
 						adjusted = false
 						
 						data = pattern[(patid * 100000) + seq]
@@ -559,21 +663,6 @@ function pactrainer.startplugin()
 								if data then
 									paty, patx = tonumber(string.sub(data, 1, 3)), tonumber(string.sub(data, 4, 6))
 									if paty and patx then
-										if (seq - _f) % 5 == 0 then
-											-- draw every 5th line segment
-											
-											local _color = GREEN
-											if freestyle then 
-												_color = YELLOW 
-											elseif lagging then 
-												_color = RED 
-											end										
-											scr:draw_box(paty+15, patx-15, paty+16, patx-16, _color, _color)
-											if first then
-												scr:draw_box(paty+14, patx-14, paty+17, patx-17, _color, _color)
-												first = false
-											end						
-										end
 										if not ignore and state == 3 and patx == pacx and paty == pacy and _f - seq > 0 then
 											-- Pacman has speeded ahead of pattern (by eating a ghost).  Make an adjustment.
 											seq = seq + (_f - seq)
@@ -604,7 +693,7 @@ function pactrainer.startplugin()
 		
 					display_status()
 					if state == 3 and not failed then
-						draw_turn_guidance()
+						update_ghost_anchor()
 					end
 				else
 					reset()
@@ -613,6 +702,7 @@ function pactrainer.startplugin()
 				record_tracker_state()
 			end
 		end
+		draw_overlay()
 	end
 
 	if emu.app_version() >= "0.256" then	
