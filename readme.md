@@ -36,6 +36,8 @@ This fork defaults to the Perfect NRC set for high-score practice. Press P2 to t
 
 At the start of each level, the trainer saves a replay point in MAME's save-state directory. Press **R** during play to reload the start of the current level. This keeps only the most recently started level's replay point for each Pac-Man ROM.
 
+The on-screen turn cue shows the current direction and next turn. When the turn is about one tile away, it changes to **PRESS UP**, **PRESS LEFT**, and so on. Use the corresponding direction key; the cue is drawn continuously rather than shown as a brief pop-up.
+
 For short rewinds, enable MAME's rewind buffer with `-rewind` when launching. While playing, press **F5** to pause, then **Left Shift+F4** to load the most recent rewind state. Repeat **Left Shift+F4** to go farther back, and press **F5** to resume. The rewind buffer size can be adjusted with MAME's `-rewind_capacity` option.
     
 ### Pacstrats pattern set:

@@ -54,14 +54,15 @@
 -----------------------------------------------------------------------------------------
 local exports = {
 	name = "pactrainer",
-	version = "0.2.0",
-	description = "Pac-Man Pattern Trainer with Level Replay",
+	version = "0.3.0",
+	description = "Pac-Man Pattern Trainer with Level Replay and Turn Cues",
 	license = "GNU GPLv3",
 	author = { name = "Jon Wilson (10yard)" } }
 
 local pactrainer = exports
 local replay_module = require("pactrainer.replay")
 local tracker_history_module = require("pactrainer.tracker_history")
+local turn_guidance_module = require("pactrainer.turn_guidance")
 
 function pactrainer.startplugin()
 	local GREEN, YELLOW, RED = 0xff00ff00, 0xffffff00, 0xffff0000
@@ -69,6 +70,8 @@ function pactrainer.startplugin()
 	local LAG_PIXELS_DEFAULT = 5
 	local LEVEL_REPLAY_FILENAME = "pactrainer_level_start.sta"
 	local TRACKER_HISTORY_CAPACITY = 3600
+	local TURN_CUE_LOOKAHEAD = 80
+	local TURN_CUE_DISTANCE = 8
 
 	local mac, cpu, mem, scr
 	local plugin_path
@@ -251,6 +254,40 @@ function pactrainer.startplugin()
 		lagx = saved.lagx
 		lagy = saved.lagy
 		switch = saved.switch
+	end
+
+	function draw_turn_guidance()
+		local function point_at(index)
+			local data = pattern[(patid * 100000) + index]
+			if not data or not string.match(data, "^%d%d%d%d%d%d$") then
+				return nil
+			end
+			return {
+				y = tonumber(string.sub(data, 1, 3)),
+				x = tonumber(string.sub(data, 4, 6))
+			}
+		end
+
+		local current_direction, next_direction, distance = turn_guidance_module.find_next_turn(
+			point_at,
+			seq,
+			TURN_CUE_LOOKAHEAD)
+		if not current_direction then
+			return
+		end
+
+		local cue
+		if next_direction and distance <= TURN_CUE_DISTANCE then
+			cue = "PRESS " .. next_direction
+		elseif next_direction then
+			cue = string.format("KEEP %s   NEXT %s IN %d TILES",
+				current_direction,
+				next_direction,
+				math.ceil(distance / TURN_CUE_DISTANCE))
+		else
+			cue = "KEEP " .. current_direction
+		end
+		mac.render.ui_container:draw_text("center", 0, cue, 0xffffff00, 0xff000000)
 	end
 
 	function write_bytes(address, b1, b2, b3, b4, b5)
@@ -457,6 +494,9 @@ function pactrainer.startplugin()
 					end
 		
 					display_status()
+					if state == 3 and not failed then
+						draw_turn_guidance()
+					end
 				else
 					reset()
 				end
