@@ -51,6 +51,8 @@ Missed a turn? Press **B** to step back. The trainer records a rewind point ever
     Pattern 03 is used on boards 21 through 255
     All three patterns clear the entire board and get both prizes.
 
+Pattern 02 is recorded separately for each board from 5 to 16 (`5_2.dat` ... `16_2.dat`), at each board's real speed, so the ghost Pac-Man and timing readout match the game. The original single recording ran at board 2-4 speed. Boards 2-4 of pattern 01 were also re-recorded: the originals drifted from the game after the first energizer. On board 17 the recording stops near the end and the path turns yellow (freestyle), because the route as recorded doesn't survive the last turns there. Boards 18-20 use the board 17 recording and have not been verified.
+
 More information Pacstrats patterns in the video at:
 	https://www.youtube.com/watch?v=wKQy8LTTzC4
 	
