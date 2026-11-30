@@ -65,6 +65,8 @@ local step_rewind_module = require("pactrainer.step_rewind")
 local run_timeline_module = require("pactrainer.run_timeline")
 local tracker_history_module = require("pactrainer.tracker_history")
 local track_panel_module = require("pactrainer.track_panel")
+local run_log_module = require("pactrainer.run_log")
+local level_jump_module = require("pactrainer.level_jump")
 
 function pactrainer.startplugin()
 	local GREEN, YELLOW, RED = 0xff00ff00, 0xffffff00, 0xffff0000
@@ -78,6 +80,9 @@ function pactrainer.startplugin()
 	local STEP_REWIND_INTERVAL = 30   -- capture a rewind point every half second
 	local STEP_REWIND_CAPACITY = 40   -- keep 20 seconds of rewind points (~0.8 MB each)
 	local STEP_REWIND_MIN_AGE = 15    -- each step lands at least a quarter second back
+	local RUN_LOG_MAX_AGE = 24 * 60 * 60   -- run logs are deleted a day after they were written
+	local LEVEL_JUMP_DELAY = 90            -- frames after the last J press before the chosen level loads
+	local SLOW_RATE = 0.5                  -- emulation speed for a slow-motion replay (S)
 
 	local mac, cpu, mem, scr
 	local plugin_path
@@ -96,6 +101,15 @@ function pactrainer.startplugin()
 	local track_hotkey, track_key_was_pressed = nil, false
 	local track_panel = track_panel_module.new()
 	local track_at      -- last elapsed frame the player was located on the recorded run
+	local timing        -- frames late (+) or early (-) against the recorded run this frame, nil off the line
+	local worst_timing  -- largest |timing| this life: the pattern only holds while it stays within a frame
+	local run_log, run_log_dir, run_state_file   -- per-attempt logs in <plugin>/runs (see run_log.lua)
+	local run_state_pending   -- path to save the level start to on the next frame
+	local plugin_absolute     -- plugin_path made absolute (MAME saves/loads relative paths in its state folder)
+	local level_jumper, jump_hotkey, level_states = nil, nil, {}   -- level select (J), level_states[n] = path
+	local slow_hotkey, speed = nil, 1.0     -- S: replay the level in slow motion; speed is the current rate
+	local path_hotkey, path_key_was_pressed = nil, false
+	local path_enabled = true               -- H hides or shows the path guide
 	local ghost_anchor  -- frame number when Pac-Man first moved this level
 	local timelines = {}
 	local step_rewind_supported = true
@@ -160,6 +174,11 @@ function pactrainer.startplugin()
 				if not plugin_path then
 					plugin_path = "plugins/pactrainer"
 				end
+				slow_hotkey = mac.input:seq_from_tokens("KEYCODE_S NOT KEYCODE_LSHIFT NOT KEYCODE_RSHIFT NOT KEYCODE_LALT NOT KEYCODE_RALT NOT KEYCODE_LCONTROL NOT KEYCODE_RCONTROL")
+				path_hotkey = mac.input:seq_from_tokens("KEYCODE_H NOT KEYCODE_LSHIFT NOT KEYCODE_RSHIFT NOT KEYCODE_LALT NOT KEYCODE_RALT NOT KEYCODE_LCONTROL NOT KEYCODE_RCONTROL")
+				jump_hotkey = mac.input:seq_from_tokens("KEYCODE_J NOT KEYCODE_LSHIFT NOT KEYCODE_RSHIFT NOT KEYCODE_LALT NOT KEYCODE_RALT NOT KEYCODE_LCONTROL NOT KEYCODE_RCONTROL")
+				run_log_setup()
+				level_jump_setup()
 			--Suppress the error print as we may enable the plugin universally
 			--else
 			--	print("The Pac-Man trainer works only with 'pacman' and 'puckman' roms.")
@@ -167,6 +186,106 @@ function pactrainer.startplugin()
 		end
 	end
 	
+	-- Run logs live in <plugin>/runs.  MAME saves states relative to its own state
+	-- folder unless given an absolute path, so the folder is made absolute.
+	function plugin_directory()
+		if not plugin_absolute then
+			if plugin_path:match("^/") or plugin_path:match("^%a:") then
+				plugin_absolute = plugin_path
+			else
+				local pwd = io.popen("pwd")
+				local cwd = pwd and pwd:read("*l")
+				if pwd then pwd:close() end
+				plugin_absolute = cwd and (cwd .. "/" .. plugin_path)
+			end
+		end
+		return plugin_absolute
+	end
+
+	-- Level select (J): genuine level start states in <plugin>/levels, made by playing up
+	-- through every level so each has its real difficulty.
+	function level_jump_setup()
+		if level_jumper or not plugin_directory() then
+			return
+		end
+		local available = {}
+		for l = 1, 256 do
+			local path = string.format("%s/levels/level_%02d.sta", plugin_directory(), l)
+			local fh = io.open(path, "rb")
+			if fh then
+				fh:close()
+				level_states[l] = path
+				available[#available + 1] = l
+			end
+		end
+		level_jumper = level_jump_module.new(available, LEVEL_JUMP_DELAY)
+	end
+
+	function run_log_setup()
+		if run_log or not plugin_directory() then
+			return
+		end
+		local dir = plugin_directory() .. "/runs"
+		local probe = io.open(dir .. "/index.txt", "a")
+		if not probe then
+			os.execute('mkdir -p "' .. dir .. '"')
+			probe = io.open(dir .. "/index.txt", "a")
+		end
+		if not probe then
+			print("Pac-Man trainer: can't write run logs to " .. dir)
+			return
+		end
+		probe:close()
+		run_log_dir = dir
+		run_log = run_log_module.new({dir = dir, max_age = RUN_LOG_MAX_AGE})
+		run_log:purge()
+	end
+
+	-- The joystick as the game reads it (active low), whatever device drives it.
+	local function held_directions()
+		local held = ""
+		local port = mac.ioport.ports[":IN0"]
+		local value = port and port:read()
+		for _, name in ipairs({"Up", "Down", "Left", "Right"}) do
+			local field = port and port.fields["P1 " .. name]
+			if field and value & field.mask == 0 then
+				held = held .. string.sub(name, 1, 1)
+			end
+		end
+		return held == "" and "-" or held
+	end
+
+	-- Start logging a level attempt.  `fresh` saves the level start as a state file too.
+	local function run_log_begin(fresh)
+		if not run_log then
+			return
+		end
+		local base = run_log:name(level)
+		if fresh then
+			-- MAME keeps only the last save requested in a frame, and this frame's is the
+			-- R replay point, so the log's copy is saved on the next frame
+			run_state_file = base .. ".sta"
+			run_state_pending = run_log_dir .. "/" .. run_state_file
+			run_log:track(run_state_file)
+		end
+		run_log:start(base, {
+			string.format("level %d, %s pattern %d (%d_%d.dat)", level, folder, patgroup or 0, patid or 0, patgroup or 0),
+			(fresh and "level start" or "replay of the level start") .. (speed < 1 and string.format(", slow motion at %d%%", speed * 100) or ""),
+			"start state: " .. (run_state_file or "none") .. " (saved one frame after the level start)",
+			"timing: + late, - early, '-' off the recorded line; held: directions pressed (U D L R)"})
+	end
+
+	local function run_log_frame(elapsed)
+		if not (run_log and run_log:active()) then
+			return
+		end
+		local r = function(address) return mem:read_u8(address) end
+		run_log:frame({
+			scr:frame_number(), elapsed or "-", level, state, pills, pacx, pacy,
+			r(0x4d01), r(0x4d00), r(0x4d03), r(0x4d02), r(0x4d05), r(0x4d04), r(0x4d07), r(0x4d06),
+			held_directions(), timing or "-"})
+	end
+
 	function pactrainer_patterns()
 		local content, file, prev_line
 				
@@ -250,6 +369,7 @@ function pactrainer.startplugin()
 		seq = 0
 		ghost_anchor = nil
 		track_at = nil
+		timing, worst_timing = nil, nil
 		failed, lagging, ignore, freestyle = false, false, false, false
 	end
 
@@ -267,6 +387,7 @@ function pactrainer.startplugin()
 			lagx = lagx,
 			lagy = lagy,
 			ghost_anchor = ghost_anchor,
+			worst_timing = worst_timing,
 			folder = folder,
 			switch = switch
 		})
@@ -298,6 +419,7 @@ function pactrainer.startplugin()
 		lagx = saved.lagx
 		lagy = saved.lagy
 		ghost_anchor = saved.ghost_anchor
+		worst_timing = saved.worst_timing
 		switch = saved.switch
 	end
 
@@ -308,6 +430,24 @@ function pactrainer.startplugin()
 			mac:popmessage(ghost_enabled and "Ghost Pac-Man on: follow the recorded run's timing. (G)" or "Ghost Pac-Man off. (G)")
 		end
 		ghost_key_was_pressed = pressed
+	end
+
+	function path_toggle()
+		local pressed = path_hotkey ~= nil and mac.input:seq_pressed(path_hotkey)
+		if pressed and not path_key_was_pressed then
+			path_enabled = not path_enabled
+			mac:popmessage(path_enabled and "Path guide on. (H)" or "Path guide off. (H)")
+		end
+		path_key_was_pressed = pressed
+	end
+
+	-- Emulation speed as a fraction of normal (1.0).  Older MAME versions may not allow it.
+	local function set_speed(rate)
+		if pcall(function() mac.video.throttle_rate = rate end) then
+			speed = rate
+			return true
+		end
+		return false
 	end
 
 	function track_toggle()
@@ -358,7 +498,7 @@ function pactrainer.startplugin()
 	end
 
 	-- Frames early or late against the recorded run, top-right: + is late, - is early.
-	-- Green within a frame, red beyond, grey "--" off the recorded line.  Only used
+	-- Green within a frame (1 pixel off reads 0 and 1 by turns), red beyond, grey "--" off the recorded line.  Only used
 	-- when the side panel (which has its own readout) is hidden.
 	local function draw_timing(elapsed, at)
 		local text, color
@@ -407,7 +547,9 @@ function pactrainer.startplugin()
 		if not playing then
 			return
 		end
-		draw_path()
+		if path_enabled then
+			draw_path()
+		end
 		if timeline and ghost_enabled then
 			draw_ghost(timeline, elapsed)
 		end
@@ -452,9 +594,19 @@ function pactrainer.startplugin()
 			if mem:read_u8(0x40cc) ~= 0x53 then
 				write_bytes(0x40cc, 0x53, 0x25, 0x41, 0x43, 0x45)
 			end
-			if lagx or lagy or failed then
+			if lagx or lagy or failed or worst_timing then
 				if lagging or failed then
 					_s3, _s4, _s5 = 0x42, 0x41, 0x44
+				elseif worst_timing then
+					-- graded on the worst timing this life: ACE within a frame, OK at 2, BAD beyond.
+					-- 1 pixel off the recording reads 0 and 1 frame by turns, so 1 counts as on time.
+					if worst_timing <= 1 then
+						_s3, _s4, _s5 = 0x41, 0x43, 0x45
+					elseif worst_timing == 2 then
+						_s3, _s4, _s5 = 0x4f, 0x4b, 0x40
+					else
+						_s3, _s4, _s5 = 0x42, 0x41, 0x44
+					end
 				else
 					if lagx > lagy then _lag = lagx else _lag = lagy end
 					if _lag <= 1 then
@@ -585,27 +737,61 @@ function pactrainer.startplugin()
 				end
 			else				
 				read_game()
+				if run_state_pending then
+					mac:save(run_state_pending)
+					run_state_pending = nil
+				end
 
+				-- R replays the level start at full speed, S replays it in slow motion
+				local slow_pressed = slow_hotkey ~= nil and mac.input:seq_pressed(slow_hotkey)
 				local replay_action = replay_controller:update(
 					mode,
 					state,
 					level,
 					pills,
-					replay_hotkey and mac.input:seq_pressed(replay_hotkey))
+					(replay_hotkey and mac.input:seq_pressed(replay_hotkey)) or slow_pressed)
 				if replay_action == "save" then
 					mac:save(replay_filename)
 					mac:popmessage(string.format("Level %03d replay point saved. Press R to replay.", level))
+					patid, patgroup = group[level][1], group[level][2]
+					run_log_begin(true)
 				elseif replay_action == "load" then
-					mac:popmessage(string.format("Replaying Level %03d.", level))
+					if slow_pressed and set_speed(SLOW_RATE) then
+						mac:popmessage(string.format("Replaying Level %03d in slow motion (%d%%). R: full speed.", level, SLOW_RATE * 100))
+					else
+						set_speed(1.0)
+						mac:popmessage(string.format("Replaying Level %03d.", level))
+					end
 					step_rewinder:clear()
 					mac:load(replay_filename)
+					run_log_begin(false)
 					return
 				elseif replay_action == "unavailable" then
 					mac:popmessage("Level replay is available after the level start is captured.")
 				end
 
+				local jump_action, jump_level
+				if level_jumper then
+					jump_action, jump_level = level_jumper:update(
+						jump_hotkey ~= nil and mac.input:seq_pressed(jump_hotkey), mode == 3 and level or 0)
+				end
+				if jump_action == "choose" then
+					mac:popmessage(string.format("Jump to level %d.  J: next level.", jump_level))
+				elseif jump_action == "load" then
+					-- a fresh start: rewind points, trainer history and the R replay point belong to the old game
+					mac:popmessage(string.format("Level %d.", jump_level))
+					set_speed(1.0)
+					step_rewinder:clear()
+					tracker_history:clear()
+					replay_controller:reset()
+					if run_log then run_log:stop() end
+					mac:load(level_states[jump_level])
+					return
+				end
+
 				pattern_toggle()	
 				ghost_toggle()
+				path_toggle()
 				track_toggle()
 									
 				if mode == 3 then
@@ -693,10 +879,31 @@ function pactrainer.startplugin()
 					end
 		
 					display_status()
+					local elapsed
 					if state == 3 and not failed then
 						update_ghost_anchor()
+						local timeline = timelines[patid]
+						elapsed = timeline and ghost_anchor and scr:frame_number() - ghost_anchor
+						local at = elapsed and timeline:locate(pacx, pacy, elapsed)
+						timing = at and elapsed - at
+						if timing then
+							worst_timing = math.max(worst_timing or 0, math.abs(timing))
+						end
+					else
+						timing = nil
+					end
+					if run_log and run_log:active() then
+						if oldstate == 3 and state ~= 3 then
+							run_log:event(string.format("%s at frame %d", pills >= 244 and "level cleared" or "died", scr:frame_number()))
+							if pills >= 244 then run_log:stop() end
+						end
+						run_log_frame(elapsed)
 					end
 				else
+					if run_log and run_log:active() then
+						run_log:event("game over at frame " .. scr:frame_number())
+						run_log:stop()
+					end
 					reset()
 				end
 				oldstate = state
@@ -712,6 +919,9 @@ function pactrainer.startplugin()
 				restore_tracker_state()
 				read_game()
 				track_at = nil
+				if run_log and run_log:active() then
+					run_log:event(string.format("state loaded (rewind or replay): now at frame %d", scr:frame_number()))
+				end
 			else
 				reset()
 			end

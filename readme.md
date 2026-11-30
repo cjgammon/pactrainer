@@ -22,10 +22,12 @@ every pellet, every bonus and every ghost possible.  You may just want a new PB!
 The HUD shows information which can help during gameplay.  
 On the left of the screen you will see the current level (e.g. "L. 001"),  the current
 pattern (e.g. "P. 02"), and the current status (e.g. S. ACE).  The status will change 
-if you start falling behind from "ACE" to "OK" and finally "BAD" based on the number of
-dropped movements/frames.  It is still possible to complete the board with a "BAD" 
-status but following the now "red" path will not guarantee success and you should be 
-more cautious.  
+with your timing against the recorded run: "ACE" while you stay within 1 frame of it, "OK"
+at 2 frames and "BAD" at 3 or more.  It grades the worst timing of the current life,
+because the ghosts react to where Pac-Man is: once you've been a few frames off they are
+on different paths, and catching back up doesn't put them back.  It also shows "BAD" if
+you stray off the path.  It is still possible to complete the board with a "BAD" status,
+but the pattern no longer guarantees success and you should be more cautious.  
 If you die then the pattern will automatically fail and you will see a blinking "FAIL" 
 message.  You are on your own to complete the board.
 The trainer also supports partial patterns.  For these,  you will be guided for a short
@@ -34,13 +36,19 @@ and you will be on your own to clear the remaining pellets.
 
 This fork defaults to the Perfect NRC set for high-score practice. Press P2 to toggle between the available pattern sets.
 
-At the start of each level, the trainer saves a replay point in MAME's save-state directory. Press **R** during play to reload the start of the current level. This keeps only the most recently started level's replay point for each Pac-Man ROM.
+At the start of each level, the trainer saves a replay point in MAME's save-state directory. Press **R** during play to reload the start of the current level. Press **S** to reload it in slow motion, at half speed, to learn the route's rhythm. The game, timing readout and note track all slow down together, so the frame counts still mean the same thing. **R** goes back to full speed. Press **H** to hide the path guide and test yourself without it. This keeps only the most recently started level's replay point for each Pac-Man ROM.
 
 A panel to the right of the game shows how your timing compares with the recorded run, frame by frame. Press **K** to show or hide it. At the top, LED digits give how early or late you are in frames (F) and milliseconds (MS). A minus is early, a plus is late. The digits are green within one frame and red beyond that, and grey when you leave the recorded line. Below them is a note track with a lane for each direction. Each turn in the recorded run is a yellow arrow that falls onto the matching outlined arrow at the bottom, and turns green on the frame you need to press it. You get 1.5 seconds of warning. The outlined arrows light blue for the direction the recorded run is holding, and white for the direction you are holding. With the panel hidden, the timing shows as text in the top-right corner of the game. The path, ghost Pac-Man and panel all stay up while the game is paused.
 
 The panel is a MAME layout, `artwork/pacman/default.lay` in this repository, written by `tools/make_layout.py`. Copy or link that `pacman` folder into your MAME `artwork` folder. Without it, everything else works and **K** reports that the layout is missing.
 
 Press **G** to show the ghost Pac-Man, a see-through yellow square that moves along the path where the recorded run was on each frame. Stay on top of it to match the pattern's timing. If it's ahead of you, you're late. If it's behind, you're early. The ghost starts when you first move each level and hides after a death. Eating a ghost the recorded run didn't eat, or missing one it ate, leaves the ghost Pac-Man about a second out of step for the rest of the level. Press **B** to rewind or **R** to restart the level and try again.
+
+Want to practise one level? Press **J** to pick a level, press it again to step to the next one, and it loads a moment after you stop pressing. The level starts come from `pactrainer/levels/`, saved while playing up through every level, so each level has its real difficulty (just changing the level number in memory leaves the game on the wrong difficulty). Press **R** afterwards to replay that level from its start. The saves are MAME save states, made with MAME 0.289, so they may not load in other MAME versions.
+
+To find your problem spots, run `python3 tools/problem_spots.py` (add `--level 5` for one level). It reads the run logs and ranks the turns where your timing most often first slips 2 or more frames off the recording, and lists where you died.
+
+Every level attempt is logged to `pactrainer/runs/`: one text file per attempt with Pac-Man's and the ghosts' positions, the directions held and the timing on every frame, plus rewinds, replays, deaths and level clears. A save state of the level start sits beside it. Files are deleted a day after they were written, when MAME next starts. They are handy for working out what went wrong in a run.
 
 Missed a turn? Press **B** to step back. The trainer records a rewind point every half second during play and keeps the last 20 seconds. Each press goes back about half a second, then holds the game paused on that frame with the path and turn cue showing. Press **B** again to go further back, or press a direction to resume play heading that way (MAME's pause key, **F5** or **fn+F5** on a Mac, also works). Your trainer progress (path position and status) is restored along with the game. This needs no extra MAME options. MAME's own `-rewind` option only records while paused and single-stepping frames, so it can't be used to undo normal play.
     
@@ -112,7 +120,10 @@ You don't need `-rewind`. The **B** step rewind works without it.
 | **K** | Show or hide the timing and note track panel |
 | **B** | Step back about half a second, press again to go further back |
 | Any direction | Resume after a step back |
-| **R** | Restart the current level |
+| **R** | Restart the current level (at full speed) |
+| **S** | Restart the current level in slow motion (half speed); **R** returns to full speed |
+| **H** | Show or hide the path guide |
+| **J** | Jump to a level: press again to step to the next level, it loads when you stop |
 | **2** (P2 start) | Switch pattern set |
 
 
